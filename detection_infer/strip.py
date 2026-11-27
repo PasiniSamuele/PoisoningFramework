@@ -41,6 +41,7 @@ import scipy
 from utils.aggregate_block.train_settings_generate import argparser_criterion, argparser_opt_scheduler
 from utils.trainer_cls import PureCleanModelTrainer
 from utils.aggregate_block.fix_random import fix_random
+from utils.per_input_scores import save_per_input_scores
 from utils.aggregate_block.model_trainer_generate import generate_cls_model
 from utils.log_assist import get_git_info
 from utils.aggregate_block.dataset_and_transform_generate import dataset_and_transform_generate, get_input_shape, get_num_classes, get_transform
@@ -105,6 +106,7 @@ class STRIP():
             for e in entropies:
                 all_entropy.append(e)
         all_entropy = torch.FloatTensor(all_entropy)
+        self.all_entropy = all_entropy.numpy().copy()
 
         suspicious_indices = torch.logical_or(all_entropy < self.threshold_low, all_entropy > self.threshold_high).nonzero().reshape(-1)
         return suspicious_indices.numpy()
@@ -196,6 +198,7 @@ class strip(defense):
                 poisoned_data_path=getattr(args, 'poisoned_data_path', None),
                 save_root=getattr(args, 'save_root', None),
                 attack_name=getattr(args, 'attack_name', None),
+                dataset_json=getattr(args, 'dataset_json', None),
             )
         elif 'result_file' in args.__dict__:
             if args.result_file is not None:
@@ -240,6 +243,7 @@ class strip(defense):
         parser.add_argument('--poisoned_data_path', type=str, help='path to the poisoned dataset bundle or attack_result.pt')
         parser.add_argument('--save_root', type=str, help='root directory where detection results are saved')
         parser.add_argument('--attack_name', type=str, help='attack folder name used under save_root/dataset/')
+        parser.add_argument('--dataset_json', type=str, help='path to an XAI_poisoning dataset.json; when given, the clean/poisoned test samples listed under test_set/poisoned_test_set are used for evaluation instead of a random subset, so results are comparable to that repo')
 
     def _resolve_bundle_path(self, bundle_path: str) -> str:
         if os.path.isdir(bundle_path):
@@ -274,7 +278,22 @@ class strip(defense):
             return os.path.basename(os.path.dirname(normalized_path))
         return os.path.basename(normalized_path)
 
-    def set_paths(self, checkpoint_path, poisoned_data_path, save_root, attack_name=None):
+    def _derive_dataset_json_path(self, poisoned_data_path: str) -> Optional[str]:
+        parts = os.path.normpath(poisoned_data_path).split(os.sep)
+        if 'poisoned_data' not in parts:
+            return None
+        idx = parts.index('poisoned_data')
+        candidate = os.sep.join(parts[:idx] + ['datasets'] + parts[idx + 1:-1] + ['dataset.json'])
+        return candidate if os.path.isfile(candidate) else None
+
+    @staticmethod
+    def _flatten_index_dict(index_dict: Dict[str, List[int]]) -> List[int]:
+        flat = []
+        for indices in index_dict.values():
+            flat.extend(int(i) for i in indices)
+        return sorted(flat)
+
+    def set_paths(self, checkpoint_path, poisoned_data_path, save_root, attack_name=None, dataset_json=None):
         if poisoned_data_path is None:
             raise ValueError('poisoned_data_path is required when using path-based mode')
 
@@ -303,6 +322,13 @@ class strip(defense):
         self.args.checkpoint_path = checkpoint_path
         self.args.poisoned_data_path = poisoned_data_path
         self.args.save_root = save_root
+
+        if dataset_json is None:
+            dataset_json = self._derive_dataset_json_path(poisoned_data_path)
+        elif not os.path.isfile(dataset_json):
+            raise FileNotFoundError(f'dataset_json not found: {dataset_json}')
+        self.args.dataset_json = dataset_json
+
         save_path = os.path.join(save_root, self.args.dataset, attack_name, 'strip_infer')
         os.makedirs(save_path, exist_ok=True)
 
@@ -406,10 +432,10 @@ class strip(defense):
         TN, FP, FN, TP = confusion_matrix(true, pred).ravel()
         return TN, FP, FN, TP 
     def metrix(self, TN, FP, FN, TP):
-        TPR = TP/(TP+FN)
-        FPR = FP/(FP+TN)
-        precision = TP/(TP+FP)
-        acc = (TP+TN)/(TN+FP+FN+TP)
+        TPR = TP/(TP+FN) if (TP+FN) != 0 else 0
+        FPR = FP/(FP+TN) if (FP+TN) != 0 else 0
+        precision = TP/(TP+FP) if (TP+FP) != 0 else 0
+        acc = (TP+TN)/(TN+FP+FN+TP) if (TN+FP+FN+TP) != 0 else 0
         return TPR, FPR, precision, acc
     
     def filtering(self):
@@ -460,19 +486,40 @@ class strip(defense):
         label_c = [labels[i] for i in class_idx_whole]
 
         clean_dataset = xy_iter(image_c, label_c,transform=test_tran)
-        
+
+        ### load the exact clean/poisoned test indices used by the XAI_poisoning repo, if given,
+        ### so that both frameworks are evaluated on identical samples
+        dataset_json_path = getattr(self.args, 'dataset_json', None)
+        xai_clean_indices = None
+        xai_poisoned_indices = None
+        if dataset_json_path is not None:
+            with open(dataset_json_path, 'r', encoding='utf-8') as f:
+                xai_dataset_json = json.load(f)
+            xai_clean_indices = self._flatten_index_dict(xai_dataset_json['test_set'])
+            xai_poisoned_indices = self._flatten_index_dict(xai_dataset_json['poisoned_test_set'])
+
         ### c. load training dataset with poison samples
         images_poison = []
         labels_poison = []
-        for img, label,*other_info in bd_test_dataset:
-            images_poison.append(img)
-            labels_poison.append(label)
+        if xai_poisoned_indices is not None:
+            for i in xai_poisoned_indices:
+                img, label, *other_info = bd_test_dataset[i]
+                images_poison.append(img)
+                labels_poison.append(label)
+        else:
+            for img, label,*other_info in bd_test_dataset:
+                images_poison.append(img)
+                labels_poison.append(label)
 
         ### d. combine poisoned samples with clean samples
-        num_detect_clean = min(len(images_poison), len(images))
-        random_clean_index = np.random.choice(np.arange(len(images)), num_detect_clean, replace=False)
-        images_clean = [images[i] for i in random_clean_index]
-        labels_clean = [labels[i] for i in random_clean_index]
+        if xai_clean_indices is not None:
+            images_clean = [images[i] for i in xai_clean_indices]
+            labels_clean = [labels[i] for i in xai_clean_indices]
+        else:
+            num_detect_clean = min(len(images_poison), len(images))
+            random_clean_index = np.random.choice(np.arange(len(images)), num_detect_clean, replace=False)
+            images_clean = [images[i] for i in random_clean_index]
+            labels_clean = [labels[i] for i in random_clean_index]
         detected_samples = images_poison + images_clean
         detected_labels = labels_poison + labels_clean
         
@@ -491,6 +538,11 @@ class strip(defense):
                 findex[i] = 1
 
         tn, fp, fn, tp = self.cal(true_index, findex)
+        save_per_input_scores(
+            self.args.save_path, label=true_index, score=-worker.all_entropy, flagged=findex,
+            score_definition='negative mean STRIP entropy over N superimpositions (flagged iff entropy < threshold_low)',
+            entropy=worker.all_entropy,
+        )
         TPR, FPR, precision, acc = self.metrix(tn, fp, fn, tp)
         recall = tp / (tp + fn) if tp + fn != 0 else 0
         fw1 = 2 * (precision * recall) / (precision + recall) if precision + recall != 0 else 0
@@ -502,6 +554,8 @@ class strip(defense):
             'record': getattr(self.args, 'result_file', None),
             'checkpoint_path': getattr(self.args, 'checkpoint_path', None),
             'poisoned_data_path': getattr(self.args, 'poisoned_data_path', None),
+            'dataset_json': dataset_json_path,
+            'used_fixed_sample_indices': dataset_json_path is not None,
             'TN': int(tn),
             'FP': int(fp),
             'FN': int(fn),
@@ -538,8 +592,8 @@ class strip(defense):
         result = self.filtering()
         return result
 
-    def detection_from_paths(self, checkpoint_path, poisoned_data_path, save_root, attack_name=None):
-        self.set_paths(checkpoint_path, poisoned_data_path, save_root, attack_name=attack_name)
+    def detection_from_paths(self, checkpoint_path, poisoned_data_path, save_root, attack_name=None, dataset_json=None):
+        self.set_paths(checkpoint_path, poisoned_data_path, save_root, attack_name=attack_name, dataset_json=dataset_json)
         self.set_logger()
         result = self.filtering()
         return result
@@ -556,6 +610,7 @@ if __name__ == '__main__':
             args.poisoned_data_path,
             args.save_root,
             attack_name=args.attack_name,
+            dataset_json=args.dataset_json,
         )
     else:
         if "result_file" not in args.__dict__:

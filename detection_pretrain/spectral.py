@@ -56,6 +56,8 @@ basic sturcture for defense method:
 
 '''
 import argparse
+import copy
+import json
 import os,sys
 import numpy as np
 import torch
@@ -69,20 +71,23 @@ from pprint import  pformat
 import yaml
 import logging
 import time
+from typing import Dict, List, Optional
 from defense.base import defense
 
 from utils.aggregate_block.train_settings_generate import argparser_criterion, argparser_opt_scheduler
 from utils.trainer_cls import PureCleanModelTrainer
 from utils.aggregate_block.fix_random import fix_random
+from utils.per_input_scores import save_per_input_scores
+from scipy.stats import rankdata
 from utils.aggregate_block.model_trainer_generate import generate_cls_model
 from utils.log_assist import get_git_info
-from utils.aggregate_block.dataset_and_transform_generate import get_input_shape, get_num_classes, get_transform
+from utils.aggregate_block.dataset_and_transform_generate import dataset_and_transform_generate, get_input_shape, get_num_classes, get_transform
 from utils.save_load_attack import load_attack_result, save_defense_result
 from sklearn.metrics import confusion_matrix
-import csv
 from sklearn import metrics
-from utils.bd_dataset_v2 import xy_iter
+from utils.bd_dataset_v2 import dataset_wrapper_with_transform, xy_iter, prepro_cls_DatasetBD_v2
 from torch.utils.data import DataLoader
+from torchvision.datasets import ImageFolder
 
 def get_features(name, model, dataloader, target_layer):
     with torch.no_grad():
@@ -90,7 +95,7 @@ def get_features(name, model, dataloader, target_layer):
         TOO_SMALL_ACTIVATIONS = 32
     activations_all = []
     for i, (x_batch, y_batch) in enumerate(dataloader):
-        assert name in ['preactresnet18', 'vgg19','vgg19_bn', 'resnet18', 'mobilenet_v3_large', 'densenet161', 'efficientnet_b3','convnext_tiny','vit_b_16']
+        assert name in ['preactresnet18', 'vgg19','vgg19_bn', 'resnet18', 'mobilenet_v3_large', 'densenet161', 'efficientnet_b3','convnext_tiny','vit_b_16', 'resnet18_xai', 'resnet18_xai_celeba'], f"Unsupported model name: {name}"
         x_batch = x_batch.to(args.device)
         if name == 'preactresnet18':
             inps,outs = [],[]
@@ -119,7 +124,7 @@ def get_features(name, model, dataloader, target_layer):
             activations = outs[0].view(outs[0].size(0), -1)
             activations_all.append(activations.cpu())
             hook.remove()
-        elif name == 'resnet18':
+        elif name == 'resnet18' or name == 'resnet18_xai' or name == 'resnet18_xai_celeba':
             inps,outs = [],[]
             def layer_hook(module, inp, out):
                 outs.append(out.data)
@@ -198,7 +203,16 @@ class spectral(defense):
 
         self.args = args
 
-        if 'result_file' in args.__dict__ :
+        if getattr(args, 'checkpoint_path', None) is not None:
+            self.set_paths(
+                checkpoint_path=getattr(args, 'checkpoint_path', None),
+                poisoned_data_path=getattr(args, 'poisoned_data_path', None),
+                save_root=getattr(args, 'save_root', None),
+                attack_name=getattr(args, 'attack_name', None),
+                dataset_json=getattr(args, 'dataset_json', None),
+                xai_target_class=getattr(args, 'xai_target_class', None),
+            )
+        elif 'result_file' in args.__dict__ :
             if args.result_file is not None:
                 self.set_result(args.result_file)
 
@@ -237,10 +251,211 @@ class spectral(defense):
 
         #set the parameter for the spectral defense
         parser.add_argument('--percentile', type=float)
-        parser.add_argument('--target_layer', type=str)
+        parser.add_argument('--target_layer', type=str, default='layer4', help='named module to hook for activations, e.g. layer4 for resnet')
         parser.add_argument('--clean_sample_num', type=int)
 
-        
+        parser.add_argument('--checkpoint_path', type=str, help='path to the model checkpoint or attack_result.pt')
+        parser.add_argument('--poisoned_data_path', type=str, help='path to the poisoned test images (XAI_poisoning bd_test_dataset ImageFolder); required for the fair-comparison test-pool mode')
+        parser.add_argument('--save_root', type=str, help='root directory where detection results are saved')
+        parser.add_argument('--attack_name', type=str, help='attack folder name used under save_root/dataset/')
+        parser.add_argument('--dataset_json', type=str, help='path to an XAI_poisoning dataset.json. Spectral normally inspects the real training set, which XAI_poisoning never touches, so when this is given (together with poisoned_data_path) Spectral instead runs over the same small clean+poisoned test-split pool (test_set/poisoned_test_set) that XAI_poisoning itself uses, for a fair comparison')
+        parser.add_argument('--xai_target_class', type=int, help='attack target class used to relabel poisoned pool samples for the all2one fair-comparison mode; auto-derived from the XAI_poisoning config.yaml next to dataset_json if not given')
+
+    def _resolve_bundle_path(self, bundle_path: str) -> str:
+        if os.path.isdir(bundle_path):
+            for candidate_name in ('attack_result.pt', 'poisoned_dataset.pt', 'dataset.pt', 'result.pt'):
+                candidate_path = os.path.join(bundle_path, candidate_name)
+                if os.path.isfile(candidate_path):
+                    return candidate_path
+
+            pt_files = [name for name in os.listdir(bundle_path) if name.endswith('.pt')]
+            if len(pt_files) == 1:
+                return os.path.join(bundle_path, pt_files[0])
+
+            raise FileNotFoundError(f'Could not find a unique .pt file in {bundle_path}')
+
+        return bundle_path
+
+    def _load_state_dict(self, checkpoint_path: str):
+        checkpoint_path = self._resolve_bundle_path(checkpoint_path)
+        checkpoint = torch.load(checkpoint_path, map_location='cpu')
+
+        if isinstance(checkpoint, dict) and 'model' in checkpoint and isinstance(checkpoint['model'], dict):
+            return checkpoint['model']
+
+        if isinstance(checkpoint, dict):
+            return checkpoint
+
+        raise TypeError(f'Unsupported checkpoint format at {checkpoint_path}')
+
+    def _infer_attack_name(self, source_path: str) -> str:
+        normalized_path = os.path.normpath(source_path)
+        if normalized_path.endswith('.pt'):
+            return os.path.basename(os.path.dirname(normalized_path))
+        return os.path.basename(normalized_path)
+
+    def _derive_dataset_json_path(self, poisoned_data_path: str) -> Optional[str]:
+        parts = os.path.normpath(poisoned_data_path).split(os.sep)
+        if 'poisoned_data' not in parts:
+            return None
+        idx = parts.index('poisoned_data')
+        candidate = os.sep.join(parts[:idx] + ['datasets'] + parts[idx + 1:-1] + ['dataset.json'])
+        return candidate if os.path.isfile(candidate) else None
+
+    def _derive_xai_config_path(self, dataset_json_path: str) -> Optional[str]:
+        parts = os.path.normpath(dataset_json_path).split(os.sep)
+        if 'datasets' not in parts:
+            return None
+        idx = parts.index('datasets')
+        candidate = os.sep.join(parts[:idx] + ['configs'] + parts[idx + 1:-1] + ['config.yaml'])
+        return candidate if os.path.isfile(candidate) else None
+
+    def _load_xai_target_class(self, dataset_json_path: str) -> int:
+        config_path = self._derive_xai_config_path(dataset_json_path)
+        if config_path is None:
+            raise FileNotFoundError(
+                f'Could not find the XAI_poisoning config.yaml next to {dataset_json_path}; '
+                'pass --xai_target_class explicitly.'
+            )
+        with open(config_path, 'r', encoding='utf-8') as f:
+            xai_config = yaml.safe_load(f)
+        poisoned_cfg = xai_config['datasets']['poisoned']
+        strategy = poisoned_cfg.get('poisoning_strategy')
+        if strategy != 'all2one':
+            raise ValueError(
+                f"Unsupported poisoning_strategy '{strategy}' in {config_path}: "
+                "the fair-comparison test-pool mode only supports all2one attacks."
+            )
+        return int(poisoned_cfg['target_class'])
+
+    @staticmethod
+    def _flatten_index_dict(index_dict: Dict[str, List[int]]) -> List[int]:
+        flat = []
+        for indices in index_dict.values():
+            flat.extend(int(i) for i in indices)
+        return sorted(flat)
+
+    def _load_bundle_as_attack_result(self, bundle_path: str):
+        '''
+        Reconstruct clean_train/clean_test/bd_train/bd_test from a foreign attack_result.pt
+        bundle, the same way utils.save_load_attack.load_attack_result does, but using this
+        repo's own local dataset_path instead of requiring 'record' in the bundle's path.
+        '''
+        load_file = torch.load(bundle_path, map_location='cpu')
+
+        required_keys = ['model_name', 'num_classes', 'model', 'data_path', 'img_size', 'clean_data', 'bd_train', 'bd_test']
+        if not all(key in load_file for key in required_keys):
+            return load_file
+
+        clean_setting = type('Args', (), {})()
+        clean_setting.dataset = load_file['clean_data']
+        clean_setting.dataset_path = self.args.dataset_path
+        clean_setting.img_size = load_file['img_size']
+
+        train_dataset_without_transform, train_img_transform, train_label_transform, \
+            test_dataset_without_transform, test_img_transform, test_label_transform = dataset_and_transform_generate(clean_setting)
+
+        clean_train_dataset_with_transform = dataset_wrapper_with_transform(
+            train_dataset_without_transform, train_img_transform, train_label_transform,
+        )
+        clean_test_dataset_with_transform = dataset_wrapper_with_transform(
+            test_dataset_without_transform, test_img_transform, test_label_transform,
+        )
+
+        if load_file['bd_train'] is not None:
+            bd_train_dataset = prepro_cls_DatasetBD_v2(train_dataset_without_transform)
+            bd_train_dataset.set_state(load_file['bd_train'])
+            bd_train_dataset_with_transform = dataset_wrapper_with_transform(
+                bd_train_dataset, train_img_transform, train_label_transform,
+            )
+        else:
+            bd_train_dataset_with_transform = None
+
+        bd_test_dataset = prepro_cls_DatasetBD_v2(test_dataset_without_transform)
+        bd_test_dataset.set_state(load_file['bd_test'])
+        bd_test_dataset_with_transform = dataset_wrapper_with_transform(
+            bd_test_dataset, test_img_transform, test_label_transform,
+        )
+
+        new_dict = copy.deepcopy(load_file['model'])
+        for k, v in load_file['model'].items():
+            if k.startswith('module.'):
+                del new_dict[k]
+                new_dict[k[7:]] = v
+        load_file['model'] = new_dict
+
+        model = generate_cls_model(load_file['model_name'], load_file['num_classes'])
+        old_keys = list(load_file['model'].keys())
+        assert len(old_keys) == len(model.state_dict().keys()), "state_dict key length not match"
+        for key_idx, model_key in enumerate(model.state_dict().keys()):
+            if model_key != old_keys[key_idx]:
+                load_file['model'][model_key] = load_file['model'].pop(old_keys[key_idx])
+
+        return {
+            'model_name': load_file['model_name'],
+            'model': load_file['model'],
+            'clean_train': clean_train_dataset_with_transform,
+            'clean_test': clean_test_dataset_with_transform,
+            'bd_train': bd_train_dataset_with_transform,
+            'bd_test': bd_test_dataset_with_transform,
+        }
+
+    def set_paths(self, checkpoint_path, poisoned_data_path, save_root, attack_name=None, dataset_json=None, xai_target_class=None):
+        if checkpoint_path is None:
+            raise ValueError('checkpoint_path is required when using path-based mode')
+        if save_root is None:
+            raise ValueError('save_root is required when using path-based mode')
+
+        attack_name = attack_name or self._infer_attack_name(poisoned_data_path or checkpoint_path)
+        self.args.attack_name = attack_name
+        self.args.checkpoint_path = checkpoint_path
+        self.args.poisoned_data_path = poisoned_data_path
+        self.args.save_root = save_root
+
+        if dataset_json is None and poisoned_data_path is not None:
+            dataset_json = self._derive_dataset_json_path(poisoned_data_path)
+        elif dataset_json is not None and not os.path.isfile(dataset_json):
+            raise FileNotFoundError(f'dataset_json not found: {dataset_json}')
+        self.args.dataset_json = dataset_json
+
+        save_path = os.path.join(save_root, self.args.dataset, attack_name, 'spectral_pretrain')
+        os.makedirs(save_path, exist_ok=True)
+
+        self.args.save_path = save_path
+        if self.args.checkpoint_save is None:
+            self.args.checkpoint_save = os.path.join(save_path, 'detection_info')
+            os.makedirs(self.args.checkpoint_save, exist_ok=True)
+
+        if self.args.log is None:
+            self.args.log = os.path.join(save_path, 'log')
+            os.makedirs(self.args.log, exist_ok=True)
+
+        if dataset_json is not None and poisoned_data_path is not None:
+            ### fair-comparison mode: run over the same clean+poisoned test-split pool as XAI_poisoning
+            self.args.xai_target_class = xai_target_class if xai_target_class is not None else self._load_xai_target_class(dataset_json)
+
+            clean_setting = type('Args', (), {})()
+            clean_setting.dataset = self.args.dataset
+            clean_setting.dataset_path = self.args.dataset_path
+            clean_setting.img_size = self.args.img_size
+            train_dataset_without_transform, train_img_transform, train_label_transform, test_dataset_without_transform, test_img_transform, test_label_transform = dataset_and_transform_generate(clean_setting)
+            clean_test_dataset = dataset_wrapper_with_transform(
+                test_dataset_without_transform,
+                test_img_transform,
+                test_label_transform,
+            )
+
+            self.result = {
+                'model': self._load_state_dict(checkpoint_path),
+                'bd_test_folder': ImageFolder(poisoned_data_path),
+                'clean_test': clean_test_dataset,
+                'mode': 'xai_test_pool',
+            }
+        else:
+            ### legacy mode: reconstruct the real (full) training set from the foreign bundle
+            bundle_path = self._resolve_bundle_path(checkpoint_path)
+            self.result = self._load_bundle_as_attack_result(bundle_path)
+            self.result['mode'] = 'full_bd_train'
 
     def set_result(self, result_file):
         attack_file = 'record/' + result_file
@@ -295,10 +510,10 @@ class spectral(defense):
         TN, FP, FN, TP = confusion_matrix(true, pred).ravel()
         return TN, FP, FN, TP 
     def metrix(self,TN, FP, FN, TP):
-        TPR = TP/(TP+FN)
-        FPR = FP/(FP+TN)
-        precision = TP/(TP+FP)
-        acc = (TP+TN)/(TN+FP+FN+TP)
+        TPR = TP/(TP+FN) if (TP+FN) != 0 else 0
+        FPR = FP/(FP+TN) if (FP+TN) != 0 else 0
+        precision = TP/(TP+FP) if (TP+FP) != 0 else 0
+        acc = (TP+TN)/(TN+FP+FN+TP) if (TN+FP+FN+TP) != 0 else 0
         return TPR, FPR, precision, acc
 
     def filtering(self):
@@ -321,25 +536,57 @@ class spectral(defense):
 
         module_dict = dict(model.named_modules())
         target_layer = module_dict[args.target_layer]
-        # Setting up the data and the model
-        train_tran = get_transform(self.args.dataset, *([self.args.input_height,self.args.input_width]) , train = False)
-        train_dataset = self.result['bd_train'].wrapped_dataset
-        data_set_without_tran = train_dataset
-        data_set_o = self.result['bd_train']
-        data_set_o.wrapped_dataset = data_set_without_tran
-        data_set_o.wrap_img_transform = train_tran
-        data_set_o.wrapped_dataset.getitem_all = False
-        pindex = np.where(np.array(data_set_o.poison_indicator) == 1)[0]
-        dataset = data_set_o
 
-        images_poison = []
-        labels_poison = []
-        for img, label in dataset.wrapped_dataset:
-            images_poison.append(img)
-            labels_poison.append(label)
-    
-        # initialize data augmentation
-        logging.info(f'Dataset Size: {len(dataset)}' )
+        dataset_json_path = getattr(self.args, 'dataset_json', None)
+        pool_mode = self.result.get('mode', 'full_bd_train')
+
+        if pool_mode == 'xai_test_pool':
+            ### fair-comparison mode: same clean+poisoned test-split pool XAI_poisoning itself uses,
+            ### since Spectral normally inspects the real training set, which XAI_poisoning never touches
+            with open(dataset_json_path, 'r', encoding='utf-8') as f:
+                xai_dataset_json = json.load(f)
+            xai_clean_indices = self._flatten_index_dict(xai_dataset_json['test_set'])
+            xai_poisoned_indices = self._flatten_index_dict(xai_dataset_json['poisoned_test_set'])
+            target_class = self.args.xai_target_class
+
+            clean_test_dataset = self.result['clean_test'].wrapped_dataset
+            images = []
+            labels = []
+            for img, label in clean_test_dataset:
+                images.append(img)
+                labels.append(label)
+
+            bd_test_folder = self.result['bd_test_folder']
+
+            images_poison = [images[i] for i in xai_clean_indices]
+            labels_poison = [labels[i] for i in xai_clean_indices]
+            n_clean = len(images_poison)
+            for i in xai_poisoned_indices:
+                img, _orig_label = bd_test_folder[i]
+                images_poison.append(img)
+                labels_poison.append(target_class)
+
+            pindex = np.arange(n_clean, len(images_poison))
+        else:
+            # Setting up the data and the model
+            train_tran = get_transform(self.args.dataset, *([self.args.input_height,self.args.input_width]) , train = False)
+            train_dataset = self.result['bd_train'].wrapped_dataset
+            data_set_without_tran = train_dataset
+            data_set_o = self.result['bd_train']
+            data_set_o.wrapped_dataset = data_set_without_tran
+            data_set_o.wrap_img_transform = train_tran
+            data_set_o.wrapped_dataset.getitem_all = False
+            pindex = np.where(np.array(data_set_o.poison_indicator) == 1)[0]
+            dataset = data_set_o
+
+            images_poison = []
+            labels_poison = []
+            for img, label in dataset.wrapped_dataset:
+                images_poison.append(img)
+                labels_poison.append(label)
+
+            # initialize data augmentation
+            logging.info(f'Dataset Size: {len(dataset)}' )
 
         if 'target_label' in args.__dict__:
             if isinstance(self.args.target_label,(int)):
@@ -357,12 +604,11 @@ class spectral(defense):
 
 
         re_all = []
+        raw_scores = np.full(len(labels_poison), np.nan)
+        class_rank = np.zeros(len(labels_poison))
         for target_label in poison_labels:
             lbl = target_label
-            dataset_y = []
-            for i in range(len(dataset)):
-                dataset_y.append(dataset[i][1])
-            cur_indices = [i for i,v in enumerate(dataset_y) if v==lbl]
+            cur_indices = [i for i,v in enumerate(labels_poison) if v==lbl]
             
             ### b. get the activation as representation for each data
             full_cov = [feats[temp_idx].cpu().numpy() for temp_idx in cur_indices]
@@ -379,6 +625,9 @@ class spectral(defense):
             p = total_p
             corrs = np.matmul(eigs, np.transpose(full_cov)) #shape num_top, num_active_indices
             scores = np.linalg.norm(corrs, axis=0) #shape num_active_indices
+            raw_scores[cur_indices] = scores
+            # within-class rank in [0, 1]; a class with a single input gets the neutral rank 0.5
+            class_rank[cur_indices] = (rankdata(scores, method='average') - 1) / (len(scores) - 1) if len(scores) > 1 else 0.5
             logging.info(f'Length Scores: {len(scores)}' )
             p_score = np.percentile(scores, p)
             top_scores = np.where(scores>p_score)[0]
@@ -391,43 +640,69 @@ class spectral(defense):
             
         suspect_index = re_all
 
-        true_index = np.zeros(len(train_dataset))
+        pool_size = len(images_poison)
+        true_index = np.zeros(pool_size)
         for i in range(len(true_index)):
             if i in pindex:
-                true_index[i] = 1   
+                true_index[i] = 1
 
-        if len(suspect_index)==0:        
-            tn = len(true_index) - np.sum(true_index)
-            fp = np.sum(true_index)
-            fn = 0
-            tp = 0
-            f = open(self.args.save_path + '/detection_info.csv', 'a', encoding='utf-8')
-            csv_write = csv.writer(f)
-            csv_write.writerow(['record', 'TN','FP','FN','TP','TPR','FPR', 'target'])
-            csv_write.writerow([args.result_file, tn,fp,fn,tp, 0,0, 'None'])
-            f.close()
-        else:       
-            findex = np.zeros(len(train_dataset))
-            for i in range(len(findex)):
-                if i in suspect_index:
-                    findex[i] = 1
-            tn, fp, fn, tp = self.cal(true_index, findex)
-            TPR, FPR, precision, acc = self.metrix(tn, fp, fn, tp)
+        record_id = getattr(self.args, 'attack_name', None) or getattr(self.args, 'result_file', None) or 'unknown'
 
-            new_TP = tp
-            new_FN = fn*9
-            new_FP = fp*1
-            precision = new_TP / (new_TP + new_FP) if new_TP + new_FP != 0 else 0
-            recall = new_TP / (new_TP + new_FN) if new_TP + new_FN != 0 else 0
-            fw1 = 2*(precision * recall)/ (precision + recall) if precision + recall != 0 else 0
-            end = time.perf_counter()
-            time_miniute = (end-start)/60
+        findex = np.zeros(pool_size)
+        for i in range(len(findex)):
+            if i in suspect_index:
+                findex[i] = 1
+        tn, fp, fn, tp = self.cal(true_index, findex)
+        unscored = ~np.isfinite(raw_scores)
+        raw_scores[unscored] = np.nanmin(raw_scores) if (~unscored).any() else 0.0
+        save_per_input_scores(
+            self.args.save_path, label=true_index, score=class_rank, flagged=findex,
+            score_definition='Spectral within-class percentile rank (0..1) of the top-singular-vector outlier score '
+                             '(flagged iff raw score > class percentile p)',
+            raw_score=raw_scores, unscored=unscored.astype(np.int8),
+        )
+        TPR, FPR, precision, acc = self.metrix(tn, fp, fn, tp)
+        f1 = 2 * (precision * TPR) / (precision + TPR) if precision + TPR != 0 else 0
 
-            f = open(self.args.save_path + '/detection_info.csv', 'a', encoding='utf-8')
-            csv_write = csv.writer(f)
-            csv_write.writerow(['record', 'TN','FP','FN','TP','TPR','FPR','target'])
-            csv_write.writerow([args.result_file, tn, fp, fn, tp, TPR, FPR, 'Unknown'])
-            f.close()
+        new_TP = tp
+        new_FN = fn*9
+        new_FP = fp*1
+        precision = new_TP / (new_TP + new_FP) if new_TP + new_FP != 0 else 0
+        recall = new_TP / (new_TP + new_FN) if new_TP + new_FN != 0 else 0
+        fw1 = 2*(precision * recall)/ (precision + recall) if precision + recall != 0 else 0
+        end = time.perf_counter()
+        time_miniute = (end-start)/60
+
+        summary = {
+            'dataset': self.args.dataset,
+            'attack_name': record_id,
+            'record': getattr(self.args, 'result_file', None),
+            'checkpoint_path': getattr(self.args, 'checkpoint_path', None),
+            'poisoned_data_path': getattr(self.args, 'poisoned_data_path', None),
+            'dataset_json': dataset_json_path,
+            'used_fixed_sample_indices': dataset_json_path is not None,
+            'pool_mode': pool_mode,
+            'TN': int(tn),
+            'FP': int(fp),
+            'FN': int(fn),
+            'TP': int(tp),
+            'TPR': float(TPR),
+            'FPR': float(FPR),
+            'precision': float(precision),
+            'acc': float(acc),
+            'recall': float(recall),
+            'weight_f_score': float(fw1),
+            'f1': float(f1),
+            'percentile': float(self.args.percentile),
+            'suspected_count': int(len(suspect_index)),
+            'pool_size': int(pool_size),
+            'elapsed_seconds': float(end - start),
+            'elapsed_minutes': float(time_miniute),
+        }
+
+        summary_path = os.path.join(self.args.save_path, 'detection_result.json')
+        with open(summary_path, 'w', encoding='utf-8') as f:
+            json.dump(summary, f, indent=2)
         
 
     def detection(self,result_file):
@@ -435,14 +710,30 @@ class spectral(defense):
         self.set_logger()
         result = self.filtering()
         return result
-    
+
+    def detection_from_paths(self, checkpoint_path, poisoned_data_path, save_root, attack_name=None, dataset_json=None, xai_target_class=None):
+        self.set_paths(checkpoint_path, poisoned_data_path, save_root, attack_name=attack_name, dataset_json=dataset_json, xai_target_class=xai_target_class)
+        self.set_logger()
+        result = self.filtering()
+        return result
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=sys.argv[0])
     spectral.add_arguments(parser)
     args = parser.parse_args()
     spectral_method = spectral(args)
-    if "result_file" not in args.__dict__:
-        args.result_file = 'defense_test_badnet'
-    elif args.result_file is None:
-        args.result_file = 'defense_test_badnet'
-    result = spectral_method.detection(args.result_file)
+    if args.checkpoint_path is not None:
+        result = spectral_method.detection_from_paths(
+            args.checkpoint_path,
+            args.poisoned_data_path,
+            args.save_root,
+            attack_name=args.attack_name,
+            dataset_json=args.dataset_json,
+            xai_target_class=args.xai_target_class,
+        )
+    else:
+        if "result_file" not in args.__dict__:
+            args.result_file = 'defense_test_badnet'
+        elif args.result_file is None:
+            args.result_file = 'defense_test_badnet'
+        result = spectral_method.detection(args.result_file)
