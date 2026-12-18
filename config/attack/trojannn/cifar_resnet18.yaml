@@ -28,4 +28,4 @@ sgd_momentum: 0.9
 wd: 0.0005
 epochs: 20
 pretrained: False
-pretrain_model_path: record_badnet/clean_cifar_resnet_01/clean_model.pt
+pretrain_model_path: record_cifar_rq3/01/attack_base_2/clean_model.pt

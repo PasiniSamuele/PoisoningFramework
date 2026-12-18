@@ -1,0 +1,12 @@
+# STRIP (Gao et al., ACSAC 2019) on splits_v1
+device: 'cuda:0'
+dataset_path: './data'
+batch_size: 256
+random_seed: 0
+model: 'resnet18_xai'
+max_calibration: 2000      # calibration_set images scored for fixed-FPR thresholds (random subset, seeded)
+target_class: 0
+ref_total: -1              # clean reference = the whole val_set (held-out clean images)
+strip_alpha: 1.0
+N: 100                     # superimpositions per input (paper: 100 for CIFAR10)
+frr: 0.01                  # paper default rule: boundary at FRR 1% of a normal fit to clean entropies

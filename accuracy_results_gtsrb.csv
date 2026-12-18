@@ -1,0 +1,9 @@
+tp,tn,fp,fn,accuracy,precision,recall,f1_score,experiment,post_processing,embedding_technique,ad
+10,10,0,0,1.0,1.0,1.0,1.0,wanet/resnet18/gtsrb,last_layer,raw_input,per_layer_gaussian_evaluator
+10,10,0,0,1.0,1.0,1.0,1.0,inputaware/resnet18/gtsrb,last_layer,raw_input,per_layer_gaussian_evaluator
+10,10,0,0,1.0,1.0,1.0,1.0,refool/resnet18/gtsrb,last_layer,raw_input,per_layer_gaussian_evaluator
+10,10,0,0,1.0,1.0,1.0,1.0,trojannn/resnet18/gtsrb,last_layer,raw_input,per_layer_gaussian_evaluator
+10,10,0,0,1.0,1.0,1.0,1.0,blended/resnet18/gtsrb,last_layer,raw_input,per_layer_gaussian_evaluator
+10,10,0,0,1.0,1.0,1.0,1.0,ssba/resnet18/gtsrb,last_layer,raw_input,per_layer_gaussian_evaluator
+10,10,0,0,1.0,1.0,1.0,1.0,badnet/resnet18/gtsrb,last_layer,raw_input,per_layer_gaussian_evaluator
+10,10,0,0,1.0,1.0,1.0,1.0,sig/resnet18/gtsrb,last_layer,raw_input,per_layer_gaussian_evaluator

@@ -25,6 +25,7 @@ from detection_infer.pool_detector_base import PoolDetector
 class ScaleUp(PoolDetector):
     FOLDER = 'scale_up_infer'
     DEFAULT_YAML = './config/detection/scale_up/default.yaml'
+    DEFAULT_RULE = 'SPC >= 0.5 (BackdoorBox data-free default; the paper gives no value for T)'
     SCORE_DEFINITION = ('SCALE-UP scaled prediction consistency: fraction of pixel-scaled copies '
                         '(x*s clipped to [0,1], s in scale_set) predicted as the original label (flagged iff >= threshold)')
 

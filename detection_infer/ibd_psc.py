@@ -29,6 +29,7 @@ from detection_infer.pool_detector_base import PoolDetector
 class IbdPsc(PoolDetector):
     FOLDER = 'ibd_psc_infer'
     DEFAULT_YAML = './config/detection/ibd_psc/default.yaml'
+    DEFAULT_RULE = 'PSC >= T = 0.9 (paper / BackdoorBox)'
     SCORE_DEFINITION = ('IBD-PSC parameter-oriented scaling consistency: mean softmax probability of the original '
                         'prediction over n models with the last BN layers amplified (flagged iff >= T)')
 

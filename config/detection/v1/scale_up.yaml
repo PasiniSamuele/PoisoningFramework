@@ -1,0 +1,11 @@
+# SCALE-UP (Guo et al., ICLR 2023) on splits_v1
+device: 'cuda:0'
+dataset_path: './data'
+batch_size: 256
+random_seed: 0
+model: 'resnet18_xai'
+max_calibration: 2000      # calibration_set images scored for fixed-FPR thresholds (random subset, seeded)
+target_class: 0
+ref_per_class: 100         # data-limited setting of the paper (only used for the spc_z extra)
+scale_set: [3, 5, 7, 9, 11]
+threshold: 0.5             # BackdoorBox default (the paper gives no value for T)

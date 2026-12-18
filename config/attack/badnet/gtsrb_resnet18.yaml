@@ -16,9 +16,9 @@ device: cuda:0
 client_optimizer: sgd
 frequency_save: 0
 batch_size: 256
-lr: 0.01
+lr: 0.005
 lr_scheduler: CosineAnnealingLR
 sgd_momentum: 0.9
 wd: 0.0005
-epochs: 25
+epochs: 15
 pretrained: True

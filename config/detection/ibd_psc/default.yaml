@@ -1,0 +1,11 @@
+device: 'cuda:0'
+dataset_path: './data'
+batch_size: 256
+random_seed: 0
+model: 'resnet18_xai'
+clean_sample_num:            # default: 10 clean reference images per class
+# IBD-PSC (Hou et al., ICML 2024), BackdoorBox defaults
+n: 5
+xi: 0.6
+T: 0.9
+scale: 1.5

@@ -6,7 +6,7 @@ patch_mask_path: resource/badnet/trigger_image.png
 dataset: stanford_cars
 dataset_path: data
 model: resnet18_xai_sd
-random_seed: 2
+random_seed: 4
 num_workers: 4
 pin_memory: True
 non_blocking: True

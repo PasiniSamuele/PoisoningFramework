@@ -1,0 +1,10 @@
+# Spectral Signatures (Tran et al., NeurIPS 2018) on splits_v1 (inspected set = test fold + calibration images)
+device: 'cuda:0'
+dataset_path: './data'
+batch_size: 256
+random_seed: 0
+model: 'resnet18_xai'
+max_calibration: 2000      # calibration_set images scored for fixed-FPR thresholds (random subset, seeded)
+target_class: 0
+target_layer: 'layer4'
+percentile: 85             # removes the top 15% per label = 1.5 * eps with eps = 10%

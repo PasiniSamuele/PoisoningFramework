@@ -34,7 +34,7 @@ def get_args(use_IPython=False):
     # data parameters
     parser.add_argument("--dataset_path", type=str, help="path to dataset")
     parser.add_argument(
-        "--dataset", type=str, help="mnist, cifar10, cifar100, gtsrb, celeba, tiny"
+        "--dataset", type=str, help="mnist, cifar10, cifar100, gtsrb, celeba, tiny, flowers102"
     )
     parser.add_argument("--visual_dataset", type=str, default='bd_train',
                         help="type of dataset for visualization. mixed|clean_train|clean_test|bd_train|bd_test")
@@ -170,6 +170,13 @@ def preprocess_args(args):
         args.num_classes = 200
         args.input_height = 64
         args.input_width = 64
+        args.input_channel = 3
+        args.class_names = get_class_name(args.dataset, args.num_classes, args)
+
+    elif args.dataset in ("flower102", "flowers102"):
+        args.num_classes = 102
+        args.input_height = 224
+        args.input_width = 224
         args.input_channel = 3
         args.class_names = get_class_name(args.dataset, args.num_classes, args)
     else:
@@ -848,6 +855,8 @@ def get_class_name(dataset, num_class, args):
         path = args.dataset_path + "/tiny/tiny-imagenet-200/"
         label_map = get_class_to_id_dict(path)
         return [label_map[i][1].strip().split(",")[0] for i in range(num_class)]
+    elif dataset in ("flower102", "flowers102"):
+        return [str(i) for i in range(num_class)]
     else:
         print("Class Name is not implemented currently and use label directly.")
         return [str(i) for i in range(num_class)]
@@ -968,6 +977,8 @@ def get_dataname(dataset):
         return "CelebA"
     elif dataset == "tiny":
         return "Tiny ImageNet"
+    elif dataset in ("flower102", "flowers102"):
+        return "Flowers102"
     else:
         return dataset
 

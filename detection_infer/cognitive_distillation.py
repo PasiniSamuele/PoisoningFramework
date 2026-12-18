@@ -24,6 +24,7 @@ from detection_pretrain.cd import CognitiveDistillation
 class CD(PoolDetector):
     FOLDER = 'cd_infer'
     DEFAULT_YAML = './config/detection/cd_infer/default.yaml'
+    DEFAULT_RULE = 'mask L1 < mean - 1*std of clean reference masks (paper, gamma = 1)'
     SCORE_DEFINITION = ('Cognitive Distillation: negative L1 norm of the optimised input mask '
                         '(flagged iff norm < mean - std of clean reference masks)')
 

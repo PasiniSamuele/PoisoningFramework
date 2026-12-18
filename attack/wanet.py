@@ -285,9 +285,37 @@ class Wanet(BadNet):
         reversible_test_dataset = (clean_test_dataset_with_transform)
         reversible_test_dataset.wrap_img_transform = transforms_reversible
 
+        # Custom collate function to handle CelebA labels that might be ints or 0-d tensors
+        def collate_fn_safe(batch):
+            # Unpack batch - handle datasets that return more than 2 values
+            imgs = []
+            labels = []
+            other_info = []
+            
+            for item in batch:
+                if len(item) >= 2:
+                    imgs.append(item[0])
+                    # Ensure label is a proper tensor
+                    label = item[1]
+                    if isinstance(label, torch.Tensor) and label.dim() == 0:
+                        label = label.item()  # Convert 0-d tensor to int
+                    if not isinstance(label, torch.Tensor):
+                        label = torch.tensor(label, dtype=torch.long)
+                    labels.append(label)
+                    if len(item) > 2:
+                        other_info.append(item[2:])
+            
+            imgs = torch.stack(imgs, 0)
+            labels = torch.stack(labels, 0)
+            
+            if other_info:
+                return (imgs, labels, *other_info[0])
+            return (imgs, labels)
+
         reversible_test_dataloader = torch.utils.data.DataLoader(reversible_test_dataset, batch_size=args.batch_size,
                                                                  pin_memory=args.pin_memory,
-                                                                 num_workers=args.num_workers, shuffle=False)
+                                                                 num_workers=args.num_workers, shuffle=False,
+                                                                 collate_fn=collate_fn_safe)
         self.bd_test_dataset = prepro_cls_DatasetBD_v2(
             clean_test_dataset_with_transform.wrapped_dataset, save_folder_path=f"{args.save_path}/bd_test_dataset"
         )

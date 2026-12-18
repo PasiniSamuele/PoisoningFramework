@@ -28,7 +28,7 @@ mask_density: 0.032
 EPSILON: 0.0000001
 random_rotation: 10
 random_crop: 5
-random_seed: 4
+random_seed: 10
 clean_train_epochs: 25
 dataset: cifar10
 dataset_path: data

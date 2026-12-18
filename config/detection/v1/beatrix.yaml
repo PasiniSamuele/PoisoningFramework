@@ -1,0 +1,12 @@
+# Beatrix (Ma et al., NDSS 2023) on splits_v1
+device: 'cuda:0'
+dataset_path: './data'
+batch_size: 256
+random_seed: 0
+model: 'resnet18_xai'
+max_calibration: 2000      # calibration_set images scored for fixed-FPR thresholds (random subset, seeded)
+target_class: 0
+ref_per_class: 30          # paper: 30 clean images per class
+target_layer: 'layer4'
+min_class_ref: 5
+deviation_chunk: 64

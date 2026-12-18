@@ -1,0 +1,9 @@
+device: 'cuda:0'
+dataset_path: './data'
+batch_size: 256
+random_seed: 0
+model: 'resnet18_xai'
+clean_sample_num:            # default: 10 clean reference images per class
+# SCALE-UP (Guo et al., ICLR 2023), BackdoorBox defaults
+scale_set: [3, 5, 7, 9, 11]
+threshold: 0.5

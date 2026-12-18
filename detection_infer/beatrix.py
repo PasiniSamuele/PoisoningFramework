@@ -33,6 +33,7 @@ from detection_pretrain.beatrix import Feature_Correlations, threshold_determine
 class Beatrix(PoolDetector):
     FOLDER = 'beatrix_infer'
     DEFAULT_YAML = './config/detection/beatrix_infer/default.yaml'
+    DEFAULT_RULE = 'deviation > 95th percentile of clean deviations of the predicted class (paper)'
     SCORE_DEFINITION = ('Beatrix Gram-matrix deviation (orders 1..8) from the clean reference of the predicted class, '
                         'minus that class 95th-percentile clean threshold (flagged iff > 0)')
     ORDERS = [1, 2, 3, 4, 5, 6, 7, 8]

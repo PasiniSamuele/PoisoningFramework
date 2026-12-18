@@ -13,9 +13,9 @@ dataset: 'cifar10'
 epochs: 100
 batch_size: 256
 num_workers: 4
-lr: 0.01
+lr: 0.005
 lr_scheduler: CosineAnnealingLR
-model: 'preactresnet18'
+model: 'resnet18_xai'
 
 client_optimizer: 'sgd'
 sgd_momentum: 0.9 
@@ -27,12 +27,12 @@ random_seed: 0
 index: 
 
 acc_ratio: 0.1 #for fair
-ratio: 0.05 #for fair
+ratio: 0.03 #for fair
 print_every: 500 
-nb_iter: 2000
+nb_iter: 1000
 anp_eps: 0.4
 anp_steps: 1
-anp_alpha: 0.2
+anp_alpha: 0.1
 pruning_by: 'threshold'
 pruning_max: 0.90 
 pruning_step: 0.05

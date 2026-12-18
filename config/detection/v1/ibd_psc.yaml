@@ -1,0 +1,13 @@
+# IBD-PSC (Hou et al., ICML 2024) on splits_v1
+device: 'cuda:0'
+dataset_path: './data'
+batch_size: 256
+random_seed: 0
+model: 'resnet18_xai'
+max_calibration: 2000      # calibration_set images scored for fixed-FPR thresholds (random subset, seeded)
+target_class: 0
+ref_total: 100             # paper: 100 benign samples
+n: 5
+xi: 0.6
+T: 0.9
+scale: 1.5

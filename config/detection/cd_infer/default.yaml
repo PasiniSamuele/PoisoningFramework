@@ -1,0 +1,12 @@
+device: 'cuda:0'
+dataset_path: './data'
+batch_size: 256
+random_seed: 0
+model: 'resnet18_xai'
+clean_sample_num:            # default: 10 clean reference images per class
+# Cognitive Distillation (Huang et al., ICLR 2023), values of config/detection/cd/*.yaml
+cd_lr: 0.1
+cd_p: 1
+cd_gamma: 0.01
+cd_beta: 10
+cd_num_steps: 100

@@ -10,16 +10,16 @@ log:
 dataset_path: './data'
 dataset: 'cifar10'
 
-epochs: 100
-batch_size: 256
+epochs: 15
+batch_size: 128
 num_workers: 4
 lr: 0.01
 lr_scheduler: CosineAnnealingLR
-model: 'preactresnet18'
+model: 'resnet18_xai'
 
 client_optimizer: 'sgd'
-sgd_momentum: 0.9 
-wd: 5.0e-4
+sgd_momentum: 0.8 
+wd: 3.0e-4
 frequency_save: 0
 
 random_seed: 0
@@ -30,8 +30,8 @@ init_cost: 1.0e-3
 # bs: 64
 atk_succ_threshold: 98.0
 early_stop: True
-early_stop_threshold: 0.99
-early_stop_patience: 25
+early_stop_threshold: 0.9
+early_stop_patience: 10
 patience: 5
 cost_multiplier: 2
 # total_label: 1.0e-7

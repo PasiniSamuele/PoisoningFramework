@@ -1,0 +1,13 @@
+# TeCo (Liu et al., CVPR 2023) on splits_v1
+device: 'cuda:0'
+dataset_path: './data'
+batch_size: 256
+random_seed: 0
+model: 'resnet18_xai'
+max_calibration: 2000      # calibration_set images scored for fixed-FPR thresholds (random subset, seeded)
+target_class: 0
+max: 6
+gamma: 1.0                 # paper default rule: flagged iff TeCo deviation > 1
+corruption_workers: 64
+corruption_chunk: 1024
+teco_mode: 'cumulative'     # as in the authors' released code (corruptions chain); 'independent' = as described in the paper

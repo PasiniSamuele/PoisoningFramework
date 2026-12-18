@@ -39,7 +39,7 @@ EPSILON: 1.0e-7
 to_file: True
 n_times_test: 1
 use_norm: 1
-ratio: 0.05
+ratio: 0.1  # Stratified sampling ratio (10% of clean training data)
 cleaning_ratio: 0.05
 unlearning_ratio: 0.2
 nc_epoch: 80

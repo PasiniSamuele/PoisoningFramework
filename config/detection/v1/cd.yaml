@@ -1,0 +1,14 @@
+# Cognitive Distillation (Huang et al., ICLR 2023) on splits_v1
+device: 'cuda:0'
+dataset_path: './data'
+batch_size: 256
+random_seed: 0
+model: 'resnet18_xai'
+max_calibration: 2000      # calibration_set images scored for fixed-FPR thresholds (random subset, seeded)
+target_class: 0
+ref_total: 500             # paper: a small confirmed-clean subset (~1% of the training set)
+cd_lr: 0.1
+cd_p: 1
+cd_gamma: 0.01
+cd_beta: 10
+cd_num_steps: 100

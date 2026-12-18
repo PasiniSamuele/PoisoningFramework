@@ -1,0 +1,13 @@
+# SentiNet (Chou et al., 2020) on splits_v1
+device: 'cuda:0'
+dataset_path: './data'
+batch_size: 256
+random_seed: 0
+model: 'resnet18_xai'
+max_calibration: 2000      # calibration_set images scored for fixed-FPR thresholds (random subset, seeded)
+target_class: 0
+ref_total: 100             # paper: 100 benign test images X
+target_layer: 'layer4.1.conv2'
+mask_cond: 0.85
+conf_threshold: 0.9        # BackdoorBench rule (the paper's fitted boundary is not specified precisely)
+sentinet_batch: 4          # inputs processed together on the GPU

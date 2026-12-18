@@ -17,3 +17,4 @@ num_workers: 4
 model: 'preactresnet18'
 seed: 0
 index: 
+clean_sample_num: 100
